@@ -52,6 +52,10 @@
 #include "hwc_tonemapper.h"
 #include "hwc_session.h"
 
+#if defined(PXLW_IRIS) && defined(SUPPORTS_PXLW_IRIS7)
+#include <pxlw_iris_ext.h>
+#endif
+
 #ifdef QTI_BSP
 #include <hardware/display_defs.h>
 #endif
@@ -725,6 +729,12 @@ HWC2::Error HWCDisplay::CreateLayer(hwc2_layer_t *out_layer_id) {
   geometry_changes_ |= GeometryChanges::kAdded;
   layer_stack_invalid_ = true;
 
+#if defined(PXLW_IRIS) && defined(SUPPORTS_PXLW_IRIS7)
+  if (type_ == kBuiltIn) {
+    pxlw_ext::OnLayerCreated(id_, *out_layer_id);
+  }
+#endif
+
   return HWC2::Error::None;
 }
 
@@ -760,6 +770,12 @@ HWC2::Error HWCDisplay::DestroyLayer(hwc2_layer_t layer_id) {
 
   geometry_changes_ |= GeometryChanges::kRemoved;
   layer_stack_invalid_ = true;
+
+#if defined(PXLW_IRIS) && defined(SUPPORTS_PXLW_IRIS7)
+  if (type_ == kBuiltIn) {
+    pxlw_ext::OnLayerDestroyed(id_, layer_id, layer_set_.empty());
+  }
+#endif
 
   return HWC2::Error::None;
 }
@@ -1017,6 +1033,11 @@ HWC2::Error HWCDisplay::SetLayerZOrder(hwc2_layer_t layer_id, uint32_t z) {
 
   layer->SetLayerZOrder(z);
   layer_set_.emplace(layer);
+#if defined(PXLW_IRIS) && defined(SUPPORTS_PXLW_IRIS7)
+  if (type_ == kBuiltIn) {
+    pxlw_ext::OnLayerZOrder(id_, layer_id, z);
+  }
+#endif
   return HWC2::Error::None;
 }
 
@@ -1369,6 +1390,12 @@ HWC2::Error HWCDisplay::SetClientTarget(buffer_handle_t target, shared_ptr<Fence
   client_acquire_fence_ = acquire_fence;
   client_dataspace_     = dataspace;
   client_damage_region_ = damage;
+
+#if defined(PXLW_IRIS) && defined(SUPPORTS_PXLW_IRIS7)
+  if (type_ == kBuiltIn) {
+    pxlw_ext::OnClientTarget(id_);
+  }
+#endif
 
   return HWC2::Error::None;
 }
@@ -2576,6 +2603,17 @@ int HWCDisplay::SetActiveDisplayConfig(uint32_t config) {
     return 0;
   }
 
+  if (!CanApplyPendingConfig()) {
+    DLOGI("Pxlw Iris7: hold SetActiveDisplayConfig %u->%u until MEMC unwinds",
+          current_config, config);
+    pending_config_ = true;
+    pending_config_index_ = config;
+    if (callbacks_) {
+      callbacks_->Refresh(id_);
+    }
+    return 0;
+  }
+
   DisplayError error = display_intf_->SetActiveConfig(config);
   if (error != kErrorNone) {
     DLOGE("Failed to set %d config! Error: %d", config, error);
@@ -2583,6 +2621,11 @@ int HWCDisplay::SetActiveDisplayConfig(uint32_t config) {
   }
 
   SetActiveConfigIndex(config);
+#if defined(PXLW_IRIS) && defined(SUPPORTS_PXLW_IRIS7)
+  DisplayConfigVariableInfo info = {};
+  GetDisplayAttributesForConfig(INT(config), &info);
+  pxlw_ext::OnActiveConfigApplied(config, &info);
+#endif
   return 0;
 }
 
@@ -2851,6 +2894,10 @@ void HWCDisplay::UpdateActiveConfig() {
     return;
   }
 
+  if (!CanApplyPendingConfig()) {
+    return;
+  }
+
   int active_config = GetActiveConfigIndex();
   if (IsVirtualConfig(pending_config_index_) ||
       (active_config >= 0 && IsVirtualConfig(UINT32(active_config)))) {
@@ -2866,6 +2913,11 @@ void HWCDisplay::UpdateActiveConfig() {
     DLOGI("Failed to set %d config", INT(pending_config_index_));
   } else {
     SetActiveConfigIndex(pending_config_index_);
+#if defined(PXLW_IRIS) && defined(SUPPORTS_PXLW_IRIS7)
+    DisplayConfigVariableInfo info = {};
+    GetDisplayAttributesForConfig(INT(pending_config_index_), &info);
+    pxlw_ext::OnActiveConfigApplied(static_cast<uint32_t>(pending_config_index_), &info);
+#endif
   }
 
   // Reset pending config.
@@ -3131,6 +3183,12 @@ HWC2::Error HWCDisplay::SubmitDisplayConfig(hwc2_config_t config) {
   hwc2_config_t current_config = 0;
   GetActiveConfig(&current_config);
 
+  if (!CanApplyPendingConfig()) {
+    DLOGI("Pxlw Iris7: hold SubmitDisplayConfig %d->%d until MEMC unwinds",
+          INT(current_config), INT(config));
+    return HWC2::Error::BadConfig;
+  }
+
   DisplayError error = display_intf_->SetActiveConfig(GetParentConfig(config));
   if (error == kErrorDeferred) {
     DLOGW("Failed to set new config:%d from current config:%d! Error: %d",
@@ -3159,6 +3217,10 @@ HWC2::Error HWCDisplay::SubmitDisplayConfig(hwc2_config_t config) {
       return HWC2::Error::BadParameter;
     }
   }
+
+#if defined(PXLW_IRIS) && defined(SUPPORTS_PXLW_IRIS7)
+  pxlw_ext::OnActiveConfigApplied(static_cast<uint32_t>(config), &info);
+#endif
 
   return HWC2::Error::None;
 }

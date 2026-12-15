@@ -52,6 +52,10 @@
 #include "hwc_debugger.h"
 #include "ipc_impl.h"
 
+#if defined(PXLW_IRIS) && defined(SUPPORTS_PXLW_IRIS7)
+#include <pxlw_iris_ext.h>
+#endif
+
 #define __CLASS__ "HWCSession"
 
 #define HWC_UEVENT_SWITCH_HDMI "change@/devices/virtual/switch/hdmi"
@@ -1084,7 +1088,14 @@ int32_t HWCSession::SetLayerBlendMode(hwc2_display_t display, hwc2_layer_t layer
 int32_t HWCSession::SetLayerBuffer(hwc2_display_t display, hwc2_layer_t layer,
                                    buffer_handle_t buffer,
                                    const shared_ptr<Fence> &acquire_fence) {
-  return CallLayerFunction(display, layer, &HWCLayer::SetLayerBuffer, buffer, acquire_fence);
+  auto status =
+      CallLayerFunction(display, layer, &HWCLayer::SetLayerBuffer, buffer, acquire_fence);
+#if defined(PXLW_IRIS) && defined(SUPPORTS_PXLW_IRIS7)
+  if (status == HWC2_ERROR_NONE && display == HWC_DISPLAY_PRIMARY && buffer) {
+    pxlw_ext::OnLayerBuffer(display, layer, reinterpret_cast<const native_handle_t *>(buffer));
+  }
+#endif
+  return status;
 }
 
 int32_t HWCSession::SetLayerColor(hwc2_display_t display, hwc2_layer_t layer, hwc_color_t color) {
@@ -2709,6 +2720,22 @@ android::status_t HWCSession::SetDsiClk(const android::Parcel *input_parcel) {
   return hwc_display_[disp_id]->SetDynamicDSIClock(clk);
 }
 
+#if defined(PXLW_IRIS) && defined(SUPPORTS_PXLW_IRIS7)
+bool HWCSession::OnIrisDsiClkEnable(void *cookie) {
+  auto *session = reinterpret_cast<HWCSession *>(cookie);
+  if (!session) {
+    return false;
+  }
+  SEQUENCE_WAIT_SCOPE_LOCK(session->locker_[HWC_DISPLAY_PRIMARY]);
+  auto *disp = session->hwc_display_[HWC_DISPLAY_PRIMARY];
+  if (!disp) {
+    DLOGW("Pxlw Iris7: OnIrisDsiClkEnable: no primary display");
+    return false;
+  }
+  return disp->OnIrisDsiClkEnabled();
+}
+#endif
+
 android::status_t HWCSession::GetDsiClk(const android::Parcel *input_parcel,
                                         android::Parcel *output_parcel) {
   int disp_id = input_parcel->readInt32();
@@ -2906,15 +2933,19 @@ int HWCSession::CreatePrimaryDisplay() {
 
 #ifdef PXLW_IRIS
 #ifdef SUPPORTS_PXLW_IRIS7
-        // HW iris7 devices ship the iris service and rc declaration,
-        // so just initialize the wrapper for the primary panel during bring-up.
-        auto *iris_wrapper = pxlw::PxlwIrisWrapper::GetInstance();
-        if (iris_wrapper) {
-          DisplayConfigVariableInfo config = {};
-          hwc_display[0]->GetDisplayAttributesForConfig(0, &config);
-          reinterpret_cast<pxlw::PxlwIris7Wrapper *>(iris_wrapper)
-              ->InitPrimaryDisplay(config.vsync_period_ns, config.x_pixels, config.y_pixels);
-        }
+        DisplayConfigVariableInfo config = {};
+        hwc_display[0]->GetDisplayAttributesForConfig(0, &config);
+        pxlw_ext::IrisSessionCallbacks cb = {
+            this,
+            [](void *cookie) {
+              if (auto *session = reinterpret_cast<HWCSession *>(cookie)) {
+                session->Refresh(HWC_DISPLAY_PRIMARY);
+              }
+            },
+            &HWCSession::OnIrisDsiClkEnable,
+        };
+        pxlw_ext::InitPrimaryDisplay(config.vsync_period_ns, config.x_pixels, config.y_pixels,
+                                     &config, cb);
 #else
         // This indirectly invokes IrisService constructor as required in devices
         // with soft-iris that don't ship with iris-service binary.

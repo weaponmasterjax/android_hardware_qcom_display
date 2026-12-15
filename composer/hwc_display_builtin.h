@@ -52,6 +52,9 @@
 
 #ifdef PXLW_IRIS
 #include <pxlw_iris_wrapper.h>
+#ifdef SUPPORTS_PXLW_IRIS7
+#include <pxlw_iris_ext.h>
+#endif
 #endif
 
 namespace sdm {
@@ -188,6 +191,10 @@ class HWCDisplayBuiltIn : public HWCDisplay, public SyncTask<LayerStitchTaskCode
   void LoadMixedModePerfHintThreshold();
   void HandleLargeCompositionHint(bool release);
   void ReqPerfHintRelease();
+#if defined(PXLW_IRIS) && defined(SUPPORTS_PXLW_IRIS7)
+  bool CanApplyPendingConfig() override;
+  bool OnIrisDsiClkEnabled() override;
+#endif
 
   // SyncTask methods.
   void OnTask(const LayerStitchTaskCode &task_code,
@@ -214,6 +221,9 @@ class HWCDisplayBuiltIn : public HWCDisplay, public SyncTask<LayerStitchTaskCode
 
   bool qsync_enabled_ = false;
   bool qsync_reconfigured_ = false;
+#if defined(PXLW_IRIS) && defined(SUPPORTS_PXLW_IRIS7)
+  pxlw_ext::Iris7Controller iris_ext_;
+#endif
   // Members for Color sampling feature
   DisplayError HistogramEvent(int fd, uint32_t blob_id) override;
   histogram::HistogramCollector histogram;

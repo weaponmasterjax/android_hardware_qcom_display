@@ -83,6 +83,14 @@ cc_binary {
             "//" + value + ":libpwirishalwrapper",
         ],
         default: [],
+    }) + select((
+        soong_config_variable("qtidisplay", "pxlw_vendor_namespace"),
+        soong_config_variable("qtidisplay", "pxlw_hw_iris7"),
+    ), {
+        (any, true): [
+            "//hardware/pixelworks/iris-ext:libpxlw_iris_ext",
+        ],
+        (default, default): [],
     }),
 
     static_libs: [

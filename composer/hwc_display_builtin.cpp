@@ -112,6 +112,59 @@ HWCDisplayBuiltIn::HWCDisplayBuiltIn(CoreInterface *core_intf, HWCBufferAllocato
                  sdm_id, DISPLAY_CLASS_BUILTIN),
       buffer_allocator_(buffer_allocator),
       cpu_hint_(NULL), layer_stitch_task_(*this) {
+#if defined(PXLW_IRIS) && defined(SUPPORTS_PXLW_IRIS7)
+  static_assert(static_cast<int32_t>(HWC2::PowerMode::Off) ==
+                static_cast<int32_t>(pxlw_ext::IrisPowerMode::kOff));
+  static_assert(static_cast<int32_t>(HWC2::PowerMode::Doze) ==
+                static_cast<int32_t>(pxlw_ext::IrisPowerMode::kDoze));
+  static_assert(static_cast<int32_t>(HWC2::PowerMode::On) ==
+                static_cast<int32_t>(pxlw_ext::IrisPowerMode::kOn));
+  static_assert(static_cast<int32_t>(HWC2::PowerMode::DozeSuspend) ==
+                static_cast<int32_t>(pxlw_ext::IrisPowerMode::kDozeSuspend));
+
+  pxlw_ext::IrisDisplayHost host = {};
+  host.cookie = this;
+  host.refresh = [](void *cookie) {
+    auto *self = static_cast<HWCDisplayBuiltIn *>(cookie);
+    if (self && self->callbacks_) {
+      self->callbacks_->Refresh(self->id_);
+    }
+  };
+  host.get_supported_dsi_clks = [](void *cookie, uint64_t *rates, size_t max_rates,
+                                   size_t *out_count) -> bool {
+    auto *self = static_cast<HWCDisplayBuiltIn *>(cookie);
+    if (!self) {
+      return false;
+    }
+    std::vector<uint64_t> vec;
+    if (self->GetSupportedDSIClock(&vec) != kErrorNone || vec.empty()) {
+      if (out_count) {
+        *out_count = 0;
+      }
+      return false;
+    }
+    const size_t n = vec.size() < max_rates ? vec.size() : max_rates;
+    for (size_t i = 0; i < n; ++i) {
+      rates[i] = vec[i];
+    }
+    if (out_count) {
+      *out_count = n;
+    }
+    return true;
+  };
+  host.set_dynamic_dsi_clk = [](void *cookie, uint64_t clk_hz, int *out_err) -> bool {
+    auto *self = static_cast<HWCDisplayBuiltIn *>(cookie);
+    if (!self) {
+      return false;
+    }
+    DisplayError err = self->SetDynamicDSIClock(clk_hz);
+    if (out_err) {
+      *out_err = static_cast<int>(err);
+    }
+    return (err == kErrorNone || err == kErrorNotSupported);
+  };
+  iris_ext_.SetHost(host);
+#endif
 }
 
 int HWCDisplayBuiltIn::Init() {
@@ -360,8 +413,17 @@ HWC2::Error HWCDisplayBuiltIn::CommitStitchLayers() {
 }
 
 HWC2::Error HWCDisplayBuiltIn::SetPowerMode(HWC2::PowerMode mode, bool teardown) {
+#if defined(PXLW_IRIS) && defined(SUPPORTS_PXLW_IRIS7)
+  const auto prev_power_mode = static_cast<pxlw_ext::IrisPowerMode>(current_power_mode_);
+  const auto next_power_mode = static_cast<pxlw_ext::IrisPowerMode>(mode);
+  iris_ext_.BeforeSetPowerMode(id_, next_power_mode, teardown);
+#endif
+
   auto status = HWCDisplay::SetPowerMode(mode, teardown);
   if (status != HWC2::Error::None) {
+#if defined(PXLW_IRIS) && defined(SUPPORTS_PXLW_IRIS7)
+    iris_ext_.AfterSetPowerMode(id_, prev_power_mode, next_power_mode, teardown, false);
+#endif
     return status;
   }
   DLOGV_IF(kTagClient, "Setting Power State as \'%s\' for %d-%d", (mode == HWC2::PowerMode::On)?
@@ -389,6 +451,10 @@ HWC2::Error HWCDisplayBuiltIn::SetPowerMode(HWC2::PowerMode mode, bool teardown)
   display_intf_->GetConfig(&fixed_info);
   is_cmd_mode_ = fixed_info.is_cmdmode;
 
+#if defined(PXLW_IRIS) && defined(SUPPORTS_PXLW_IRIS7)
+  iris_ext_.AfterSetPowerMode(id_, prev_power_mode, next_power_mode, teardown, true);
+#endif
+
   return HWC2::Error::None;
 }
 
@@ -413,9 +479,47 @@ HWC2::Error HWCDisplayBuiltIn::Present(shared_ptr<Fence> *out_retire_fence) {
       return status;
     }
 
+#if defined(PXLW_IRIS) && defined(SUPPORTS_PXLW_IRIS7)
+    int iris_bc0 = 0, iris_bc1 = 0, iris_bc2 = 0;
+    iris_ext_.BeforeCommitLayerStack(iris_bc0, iris_bc1, iris_bc2);
+#endif
     status = CommitLayerStack();
+#if defined(PXLW_IRIS) && defined(SUPPORTS_PXLW_IRIS7)
+    iris_ext_.AfterCommitLayerStack(iris_bc0, iris_bc1);
+#endif
     if (status == HWC2::Error::None) {
       status = PostCommitLayerStack(out_retire_fence);
+#if defined(PXLW_IRIS) && defined(SUPPORTS_PXLW_IRIS7)
+      if (status == HWC2::Error::None && pxlw_ext::IsIris7Available()) {
+        pxlw_ext::IrisPresentInfo iris_info = {};
+        iris_info.display_id = id_;
+        iris_info.layer_stack = &layer_stack_;
+        iris_info.active_config = GetActiveConfigIndex();
+        iris_info.pending_config = pending_config_;
+        iris_info.rr_pending = (pending_refresh_rate_config_ != UINT_MAX);
+        iris_info.video_present = static_cast<bool>(layer_stack_.flags.video_present);
+        iris_info.hdr_content = static_cast<bool>(layer_stack_.flags.hdr_present);
+        if (iris_info.video_present) {
+          uint32_t fb_width = 0, fb_height = 0;
+          GetFrameBufferResolution(&fb_width, &fb_height);
+          const float display_area =
+              static_cast<float>(fb_width) * static_cast<float>(fb_height);
+          if (display_area > 0.0f) {
+            float video_area = 0.0f;
+            for (auto *layer : layer_stack_.layers) {
+              if (!layer || !layer->input_buffer.flags.video) {
+                continue;
+              }
+              iris_info.video_layer_count++;
+              const LayerRect &dst = layer->dst_rect;
+              video_area = (dst.right - dst.left) * (dst.bottom - dst.top);
+            }
+            iris_info.video_coverage = video_area / display_area;
+          }
+        }
+        iris_ext_.OnPostCommitPresent(iris_info);
+      }
+#endif
     }
   }
 
@@ -425,6 +529,16 @@ HWC2::Error HWCDisplayBuiltIn::Present(shared_ptr<Fence> *out_retire_fence) {
   }
   return status;
 }
+
+#if defined(PXLW_IRIS) && defined(SUPPORTS_PXLW_IRIS7)
+bool HWCDisplayBuiltIn::CanApplyPendingConfig() {
+  return iris_ext_.CanApplyPendingConfig();
+}
+
+bool HWCDisplayBuiltIn::OnIrisDsiClkEnabled() {
+  return iris_ext_.OnDsiClkEnabled();
+}
+#endif
 
 void HWCDisplayBuiltIn::PostCommitStitchLayers() {
   if (disable_layer_stitch_) {

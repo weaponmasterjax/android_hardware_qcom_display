@@ -64,6 +64,10 @@
 #include <cmath>
 #include <gr_utils.h>
 
+#if defined(PXLW_IRIS) && defined(SUPPORTS_PXLW_IRIS7)
+#include <pxlw_iris_ext.h>
+#endif
+
 #ifdef UDFPS_ZPOS
 #include <display/drm/sde_drm.h>
 #endif
@@ -573,6 +577,12 @@ HWC2::Error HWCLayer::SetLayerCompositionType(HWC2::Composition type) {
       return HWC2::Error::Unsupported;
   }
 
+#if defined(PXLW_IRIS) && defined(SUPPORTS_PXLW_IRIS7)
+  if (display_id_ == 0) {
+    pxlw_ext::OnLayerCompositionType(display_id_, id_, type == HWC2::Composition::Client);
+  }
+#endif
+
   return HWC2::Error::None;
 }
 
@@ -599,6 +609,12 @@ HWC2::Error HWCLayer::SetLayerDisplayFrame(hwc_rect_t frame) {
     geometry_changes_ |= kDisplayFrame;
     dst_rect_ = dst_rect;
   }
+
+#if defined(PXLW_IRIS) && defined(SUPPORTS_PXLW_IRIS7)
+  if (display_id_ == 0) {
+    pxlw_ext::OnLayerDisplayFrame(display_id_, id_, frame);
+  }
+#endif
 
   return HWC2::Error::None;
 }
@@ -657,6 +673,12 @@ HWC2::Error HWCLayer::SetLayerSourceCrop(hwc_frect_t crop) {
     layer_->src_rect = src_rect;
   }
 
+#if defined(PXLW_IRIS) && defined(SUPPORTS_PXLW_IRIS7)
+  if (display_id_ == 0) {
+    pxlw_ext::OnLayerSourceCrop(display_id_, id_, crop);
+  }
+#endif
+
   return HWC2::Error::None;
 }
 
@@ -700,6 +722,12 @@ HWC2::Error HWCLayer::SetLayerTransform(HWC2::Transform transform) {
     geometry_changes_ |= kTransform;
     layer_transform_ = layer_transform;
   }
+
+#if defined(PXLW_IRIS) && defined(SUPPORTS_PXLW_IRIS7)
+  if (display_id_ == 0) {
+    pxlw_ext::OnLayerTransform(display_id_, id_, static_cast<int32_t>(transform));
+  }
+#endif
 
   return HWC2::Error::None;
 }
@@ -1327,6 +1355,13 @@ void HWCLayer::SetComposition(const LayerComposition &sdm_composition) {
     hwc_composition = HWC2::Composition::SolidColor;
   }
   device_selected_ = hwc_composition;
+
+#if defined(PXLW_IRIS) && defined(SUPPORTS_PXLW_IRIS7)
+  if (display_id_ == 0) {
+    pxlw_ext::OnLayerCompositionType(display_id_, id_,
+                                     hwc_composition == HWC2::Composition::Client);
+  }
+#endif
 
   return;
 }

@@ -360,6 +360,9 @@ class HWCDisplay : public DisplayEventHandler {
   virtual DisplayError GetSupportedDSIClock(std::vector<uint64_t> *bitclk) {
     return kErrorNotSupported;
   }
+#if defined(PXLW_IRIS) && defined(SUPPORTS_PXLW_IRIS7)
+  virtual bool OnIrisDsiClkEnabled() { return false; }
+#endif
   virtual HWC2::Error UpdateDisplayId(hwc2_display_t id) {
     return HWC2::Error::Unsupported;
   }
@@ -557,6 +560,7 @@ class HWCDisplay : public DisplayEventHandler {
   void MMRMEvent(bool restricted);
   void UpdateRefreshRate();
   void UpdateActiveConfig();
+  virtual bool CanApplyPendingConfig() { return true; }
   void DumpInputBuffers(void);
   void RetrieveFences(shared_ptr<Fence> *out_retire_fence);
   void SetDrawMethod();
