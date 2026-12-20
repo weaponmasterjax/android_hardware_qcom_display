@@ -364,6 +364,9 @@ class HWCSession : hwc2_device_t, HWCUEventListener, public qClient::BnQClient,
     int32_t PostBuffer(std::weak_ptr<DisplayConfig::ConfigCallback> callback,
                        const CwbConfig &cwb_config, const native_handle_t *buffer,
                        hwc2_display_t display_type, int dpy_index);
+    int32_t PostBuffer(std::shared_ptr<IDisplayConfigCallback> callback,
+                       const CwbConfig &cwb_config, const native_handle_t *buffer,
+                       hwc2_display_t display_type, int dpy_index);
     bool IsCwbActiveOnDisplay(hwc2_display_t disp_type);
     int OnCWBDone(int dpy_index, int32_t status, uint64_t handle_id);
 
@@ -379,8 +382,13 @@ class HWCSession : hwc2_device_t, HWCUEventListener, public qClient::BnQClient,
                 const hidl_handle &buf, hwc2_display_t disp_type, uint64_t buf_id)
           : callback(cb), cwb_config(cwb_conf), buffer(buf), display_type(disp_type),
             handle_id(buf_id) {}
+      QueueNode(std::shared_ptr<IDisplayConfigCallback> cb, const CwbConfig &cwb_conf,
+                const hidl_handle &buf, hwc2_display_t disp_type, uint64_t buf_id)
+          : aidl_callback(cb), cwb_config(cwb_conf), buffer(buf), display_type(disp_type),
+            handle_id(buf_id) {}
 
       std::weak_ptr<DisplayConfig::ConfigCallback> callback;
+      std::shared_ptr<IDisplayConfigCallback> aidl_callback;
       CwbConfig cwb_config = {};
       const native_handle_t *buffer;
       hwc2_display_t display_type;
@@ -397,6 +405,8 @@ class HWCSession : hwc2_device_t, HWCUEventListener, public qClient::BnQClient,
       bool async_thread_running = false;
     };
 
+    int32_t PostBufferInternal(std::shared_ptr<QueueNode> node, const CwbConfig &cwb_config,
+                               const native_handle_t *buffer, int dpy_index);
     static void AsyncTaskToProcessCWBStatus(CWB *cwb, int dpy_index);
     void ProcessCWBStatus(int dpy_index);
     void NotifyCWBStatus(int status, std::shared_ptr<QueueNode> cwb_node);

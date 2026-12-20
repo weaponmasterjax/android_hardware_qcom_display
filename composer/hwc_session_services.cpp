@@ -34,6 +34,7 @@
  * SPDX-License-Identifier: BSD-3-Clause-Clear
  */
 
+#include <aidlcommonsupport/NativeHandle.h>
 #include <core/buffer_allocator.h>
 #include <utils/debug.h>
 #include <utils/constants.h>
@@ -1004,46 +1005,73 @@ int HWCSession::DisplayConfigImpl::SetCWBOutputBuffer(uint32_t disp_id,
 int32_t HWCSession::CWB::PostBuffer(std::weak_ptr<DisplayConfig::ConfigCallback> callback,
                                     const CwbConfig &cwb_config, const native_handle_t *buffer,
                                     hwc2_display_t display_type, int dpy_index) {
-  HWC2::Error error = HWC2::Error::None;
-  auto& session_map = display_cwb_session_map_[dpy_index];
-  std::shared_ptr<QueueNode> node = nullptr;
   uint64_t node_handle_id = 0;
   void *hdl = const_cast<native_handle_t *>(buffer);
   auto err = gralloc::GetMetaDataValue(hdl, (int64_t)StandardMetadataType::BUFFER_ID,
                                        &node_handle_id);
   if (err != gralloc::Error::NONE || node_handle_id == 0) {
-    error = HWC2::Error::BadLayer;
     DLOGE("Buffer handle id retrieval failed!");
+    native_handle_close(buffer);
+    native_handle_delete(const_cast<native_handle_t *>(buffer));
+    return -1;
   }
 
-  if (error == HWC2::Error::None) {
-    node = std::make_shared<QueueNode>(callback, cwb_config, buffer, display_type, node_handle_id);
-    if (node) {
-      // Keep CWB request handling related resources in a requested display context.
-      std::unique_lock<std::mutex> lock(session_map.lock);
+  auto node = std::make_shared<QueueNode>(callback, cwb_config, buffer, display_type,
+                                          node_handle_id);
+  return PostBufferInternal(node, cwb_config, buffer, dpy_index);
+}
 
-      // Iterate over the queue to avoid duplicate node of same buffer, because that
-      // buffer is already present in queue.
-      for (auto& qnode : session_map.queue) {
-        if (qnode->handle_id == node_handle_id) {
-          error = HWC2::Error::BadParameter;
-          DLOGW("CWB Buffer with handle id %lu is already available in Queue for processing!",
-                node_handle_id);
-          break;
-        }
-      }
+int32_t HWCSession::CWB::PostBuffer(std::shared_ptr<IDisplayConfigCallback> callback,
+                                    const CwbConfig &cwb_config, const native_handle_t *buffer,
+                                    hwc2_display_t display_type, int dpy_index) {
+  uint64_t node_handle_id = 0;
+  void *hdl = const_cast<native_handle_t *>(buffer);
+  auto err = gralloc::GetMetaDataValue(hdl, (int64_t)StandardMetadataType::BUFFER_ID,
+                                       &node_handle_id);
+  if (err != gralloc::Error::NONE || node_handle_id == 0) {
+    DLOGE("Buffer handle id retrieval failed!");
+    native_handle_close(buffer);
+    native_handle_delete(const_cast<native_handle_t *>(buffer));
+    return -1;
+  }
 
-      // Ensure that async task runs only until all queued CWB requests have been fulfilled.
-      // If cwb queue is empty, async task has not either started or async task has finished
-      // processing previously queued cwb requests. Start new async task on such a case as
-      // currently running async task will automatically desolve without processing more requests.
-      if (error == HWC2::Error::None) {
-        session_map.queue.push_back(node);
+  auto node = std::make_shared<QueueNode>(callback, cwb_config, buffer, display_type,
+                                          node_handle_id);
+  return PostBufferInternal(node, cwb_config, buffer, dpy_index);
+}
+
+int32_t HWCSession::CWB::PostBufferInternal(std::shared_ptr<QueueNode> node,
+                                            const CwbConfig &cwb_config,
+                                            const native_handle_t *buffer, int dpy_index) {
+  HWC2::Error error = HWC2::Error::None;
+  auto& session_map = display_cwb_session_map_[dpy_index];
+  uint64_t node_handle_id = node ? node->handle_id : 0;
+
+  if (node) {
+    // Keep CWB request handling related resources in a requested display context.
+    std::unique_lock<std::mutex> lock(session_map.lock);
+
+    // Iterate over the queue to avoid duplicate node of same buffer, because that
+    // buffer is already present in queue.
+    for (auto& qnode : session_map.queue) {
+      if (qnode->handle_id == node_handle_id) {
+        error = HWC2::Error::BadParameter;
+        DLOGW("CWB Buffer with handle id %lu is already available in Queue for processing!",
+              node_handle_id);
+        break;
       }
-    } else {
-      error = HWC2::Error::BadParameter;
-      DLOGE("Unable to allocate node for CWB request(handle id: %lu)!", node_handle_id);
     }
+
+    // Ensure that async task runs only until all queued CWB requests have been fulfilled.
+    // If cwb queue is empty, async task has not either started or async task has finished
+    // processing previously queued cwb requests. Start new async task on such a case as
+    // currently running async task will automatically desolve without processing more requests.
+    if (error == HWC2::Error::None) {
+      session_map.queue.push_back(node);
+    }
+  } else {
+    error = HWC2::Error::BadParameter;
+    DLOGE("Unable to allocate node for CWB request(handle id: %lu)!", node_handle_id);
   }
 
   if (error == HWC2::Error::None) {
@@ -1067,7 +1095,7 @@ int32_t HWCSession::CWB::PostBuffer(std::weak_ptr<DisplayConfig::ConfigCallback>
     native_handle_delete(const_cast<native_handle_t *>(buffer));
     std::unique_lock<std::mutex> lock(session_map.lock);
     // If current node is pushed in the queue, then need to remove it again on error.
-    if (node && node == session_map.queue.back()) {
+    if (node && !session_map.queue.empty() && node == session_map.queue.back()) {
       session_map.queue.pop_back();
     }
     return -1;
@@ -1168,10 +1196,15 @@ void HWCSession::CWB::ProcessCWBStatus(int dpy_index) {
 
 void HWCSession::CWB::NotifyCWBStatus(int status, std::shared_ptr<QueueNode> cwb_node) {
   // Notify client about buffer status and erase the node from pending request queue.
-  std::shared_ptr<DisplayConfig::ConfigCallback> callback = cwb_node->callback.lock();
-  if (callback) {
-    DLOGI("Notify the client about buffer status %d.", status);
-    callback->NotifyCWBBufferDone(status, cwb_node->buffer);
+  if (cwb_node->aidl_callback) {
+    DLOGI("Notify the AIDL client about buffer status %d.", status);
+    cwb_node->aidl_callback->notifyCWBBufferDone(status, ::android::dupToAidl(cwb_node->buffer));
+  } else {
+    std::shared_ptr<DisplayConfig::ConfigCallback> callback = cwb_node->callback.lock();
+    if (callback) {
+      DLOGI("Notify the client about buffer status %d.", status);
+      callback->NotifyCWBBufferDone(status, cwb_node->buffer);
+    }
   }
 
   native_handle_close(cwb_node->buffer);
