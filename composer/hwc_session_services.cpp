@@ -995,8 +995,8 @@ int HWCSession::DisplayConfigImpl::SetCWBOutputBuffer(uint32_t disp_id,
   roi.right = FLOAT(rect.right);
   roi.bottom = FLOAT(rect.bottom);
 
-  DLOGI("CWB config passed by cwb_client : tappoint %d  CWB_ROI : (%f %f %f %f)",
-        cwb_config.tap_point, roi.left, roi.top, roi.right, roi.bottom);
+  DLOGV_IF(kTagCwb, "CWB config passed by cwb_client : tappoint %d  CWB_ROI : (%f %f %f %f)",
+           cwb_config.tap_point, roi.left, roi.top, roi.right, roi.bottom);
 
   return hwc_session_->cwb_.PostBuffer(callback_, cwb_config, native_handle_clone(buffer),
                                        disp_type, dpy_index);
@@ -1191,18 +1191,18 @@ void HWCSession::CWB::ProcessCWBStatus(int dpy_index) {
     // Notify to client, when notification is received successfully for expected input buffer.
     NotifyCWBStatus(cwb_node->notified_status , cwb_node);
   }
-  DLOGI("CWB queue is empty. display_index: %d", dpy_index);
+  DLOGV_IF(kTagCwb, "CWB queue is empty. display_index: %d", dpy_index);
 }
 
 void HWCSession::CWB::NotifyCWBStatus(int status, std::shared_ptr<QueueNode> cwb_node) {
   // Notify client about buffer status and erase the node from pending request queue.
   if (cwb_node->aidl_callback) {
-    DLOGI("Notify the AIDL client about buffer status %d.", status);
+    DLOGV_IF(kTagCwb, "Notify the AIDL client about buffer status %d.", status);
     cwb_node->aidl_callback->notifyCWBBufferDone(status, ::android::dupToAidl(cwb_node->buffer));
   } else {
     std::shared_ptr<DisplayConfig::ConfigCallback> callback = cwb_node->callback.lock();
     if (callback) {
-      DLOGI("Notify the client about buffer status %d.", status);
+      DLOGV_IF(kTagCwb, "Notify the client about buffer status %d.", status);
       callback->NotifyCWBBufferDone(status, cwb_node->buffer);
     }
   }
